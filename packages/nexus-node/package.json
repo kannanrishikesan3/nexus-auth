@@ -1,0 +1,42 @@
+{
+  "name": "@nexus-identity/node",
+  "version": "1.0.0",
+  "description": "Official Node/Express SDK for Nexus Identity — login, MFA, session policy, revocation and audit, applied per request.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:live": "node test/live.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "auth",
+    "authentication",
+    "identity",
+    "sso",
+    "mfa",
+    "express",
+    "nexus"
+  ],
+  "dependencies": {
+    "@types/node": "^20.19.43"
+  }
+}

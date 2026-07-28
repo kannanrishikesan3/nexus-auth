@@ -1,0 +1,6 @@
+# The age private key decrypts every secret. It must never be committed — back it up somewhere a
+# person can reach it (password manager), because losing it means losing every secret.
+age.key
+*.key
+# Plaintext secret files written at deploy time.
+secrets/

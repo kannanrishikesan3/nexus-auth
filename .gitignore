@@ -1,0 +1,106 @@
+# ---------------------------------------------------------------------------
+# Secrets
+# ---------------------------------------------------------------------------
+# The most important lines in this file. Everything below them is convenience.
+
+# Plain environment files. .env holds the database password, the JWT signing key and the
+# encryption key that protects stored TOTP seeds and OAuth tokens — a single commit of this
+# forges tokens for every tenant and decrypts every stored second factor.
+.env
+.env.*
+!.env.example
+
+# The age identity that decrypts ops/secrets.enc.yaml. Losing it means losing every secret;
+# committing it means the encrypted file may as well be plaintext.
+ops/age.key
+*.age
+*.agekey
+
+# Decrypted secrets, written at deploy by ops/write-secret-files.sh.
+ops/secrets/
+
+# NOTE the deliberate asymmetry: ops/secrets.enc.yaml IS committed and must stay committed.
+# That is the whole point of SOPS — the encrypted file is version-controlled so you get per-secret
+# history, while the key that opens it never touches the repository. If you find yourself adding
+# ops/secrets.enc.yaml here, something has been misunderstood.
+
+# Raw keys and certificates, whatever they are called.
+*.pem
+*.key
+*.p12
+*.pfx
+!ops/secrets.enc.yaml
+
+# ---------------------------------------------------------------------------
+# Backups
+# ---------------------------------------------------------------------------
+# A database dump is a full copy of every account, credential and audit record. Never in git —
+# git history is forever and cannot be selectively purged without rewriting every clone.
+*.sql
+*.sql.gz
+*.sql.gz.sha256
+*.dump
+nexus-backups/
+backups/
+
+# ---------------------------------------------------------------------------
+# Dependencies and build output
+# ---------------------------------------------------------------------------
+node_modules/
+.pnpm-store/
+
+# Compiled TypeScript and bundled frontend. packages/nexus-node/dist is included here on purpose:
+# it is rebuilt by the SDK's `prepare` script, so a `file:` install still works from a fresh clone
+# without a stale build being committed alongside the source it no longer matches.
+dist/
+build/
+*.tsbuildinfo
+
+# Vite / bundler caches
+.vite/
+.cache/
+.parcel-cache/
+
+# ---------------------------------------------------------------------------
+# Local data and logs
+# ---------------------------------------------------------------------------
+# SQLite files and their write-ahead logs — real user data in a file that looks like a build artifact.
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+logs/
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Test and coverage output
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+
+# ---------------------------------------------------------------------------
+# Editor and OS
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# ---------------------------------------------------------------------------
+# Scratch
+# ---------------------------------------------------------------------------
+tmp/
+temp/
+scratch/
+*.local

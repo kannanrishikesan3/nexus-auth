@@ -1,0 +1,161 @@
+# Nexus Identity — production topology.
+#
+# READ THIS FIRST: the good news is that no application code needs to change to run more than one
+# instance. Every piece of shared state already lives in Redis or MySQL — the rate limiter, the
+# revocation set, policy caches, the session store, the job queue. The per-process caches that do
+# exist (token introspection, policy) are bounded-staleness reads, so two instances disagreeing for
+# a few seconds is harmless by design.
+#
+# What that means in practice: horizontal scaling here is an infrastructure change, not a rewrite.
+#
+# WHAT THIS FILE DOES NOT GIVE YOU
+#
+# Two app containers on one machine survives a process crash or a rolling deploy. It does NOT
+# survive that machine dying, and MySQL below is still a single container with a single volume — the
+# exact failure that took this environment down earlier today. This is step one of three:
+#
+#   1. This file            — no more single-process outages, no more deploy downtime
+#   2. Managed MySQL + Redis (RDS/Aurora, ElastiCache, PlanetScale, Upstash) with automated backups
+#      and a replica. Removes the single-volume risk and the "who patches MySQL" question.
+#   3. App containers across two availability zones behind the load balancer
+#
+# Do not stop after step 1 and consider availability solved. For a multi-tenant identity service,
+# one outage is every customer's outage at once.
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    # Two replicas so a crash or a rolling deploy is invisible. Sessions are in Redis, so it does not
+    # matter which replica a given request lands on.
+    deploy:
+      replicas: 2
+    environment:
+      NODE_ENV: production
+      PORT: 4310
+      # One public URL drives the WebAuthn RP ID, cookie domain and allowed origins. Getting the RP
+      # ID wrong permanently invalidates every passkey registered under it — see config/urls.ts.
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:?set PUBLIC_APP_URL, e.g. https://id.example.com}
+      DB_HOST: ${DB_HOST:-mysql}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: ${DB_NAME:-nexus_identity}
+      DB_USER: ${DB_USER:-nexus}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      # Secrets arrive as files, never as environment variables — env vars leak into crash dumps,
+      # child processes, `docker inspect` and logging agents. The app refuses to boot in production
+      # on a plain env var for either of these (config/secrets.ts).
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
+      JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
+      ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+    secrets: [db_password, jwt_private_key, jwt_public_key, encryption_key]
+    # /ready checks MySQL, Redis and the signing key. Unlike the old unconditional /health, an
+    # instance whose database has gone away reports 503 and is taken out of rotation instead of
+    # cheerfully accepting logins it cannot serve.
+    healthcheck:
+      test: ['CMD', 'node', '-e', "require('http').get('http://127.0.0.1:4310/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    # SIGTERM drains in-flight requests before closing pools (src/server.ts). Without the grace
+    # period an interrupted refresh leaves the client without its rotated token, which our own reuse
+    # detection then reads as theft.
+    stop_grace_period: 20s
+    restart: unless-stopped
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # Separate from the API on purpose: email, SMS and webhook delivery must not compete with logins
+  # for CPU, and a webhook storm should never slow authentication. One replica — BullMQ distributes
+  # jobs, so scale this independently when delivery lag becomes the bottleneck.
+  worker:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    command: ['node', 'dist/workers.js']
+    environment:
+      NODE_ENV: production
+      DB_HOST: ${DB_HOST:-mysql}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: ${DB_NAME:-nexus_identity}
+      DB_USER: ${DB_USER:-nexus}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
+      JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
+      ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+    secrets: [db_password, jwt_private_key, jwt_public_key, encryption_key]
+    restart: unless-stopped
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  caddy:
+    image: caddy:2-alpine
+    # Terminates TLS with automatic certificates and load-balances across the api replicas.
+    # HTTPS is not optional here: WebAuthn requires a secure context, and refresh cookies are marked
+    # Secure — over plain HTTP the browser silently discards them and every session fails to persist.
+    ports: ['80:80', '443:443']
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on: [api]
+
+  mysql:
+    image: mysql:8.4
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # Point-in-time recovery. Nightly dumps alone mean losing up to a day of accounts; binlogs let
+      # you replay forward to the minute before an incident.
+      - --log-bin=mysql-bin
+      - --binlog-expire-logs-seconds=1209600
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-nexus_identity}
+      MYSQL_USER: ${DB_USER:-nexus}
+      MYSQL_PASSWORD_FILE: /run/secrets/db_password
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+    secrets: [db_password, db_root_password]
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # appendonly: Redis holds the revocation set and rate-limit counters. Losing it un-revokes
+    # sessions an admin has already killed, so it needs to survive a restart.
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+# Written by SOPS/age at deploy, or by your platform's secret store. Never committed.
+secrets:
+  db_password: { file: ./secrets/db_password }
+  db_root_password: { file: ./secrets/db_root_password }
+  jwt_private_key: { file: ./secrets/jwt_private_key }
+  jwt_public_key: { file: ./secrets/jwt_public_key }
+  encryption_key: { file: ./secrets/encryption_key }
+
+volumes:
+  mysql_data:
+  redis_data:
+  caddy_data:
+  caddy_config:

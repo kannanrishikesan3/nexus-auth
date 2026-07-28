@@ -1,0 +1,4 @@
+# Which key encrypts what. sops reads this automatically, so `sops ops/secrets.enc.yaml` just works.
+creation_rules:
+  - path_regex: ops/secrets\.enc\.yaml$
+    age: age19ke8s5yzq3nkr3jsrsgkje9rje750qwawlnvaaxwvex8acluzu5ssgya0s
